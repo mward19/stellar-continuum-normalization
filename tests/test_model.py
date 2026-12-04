@@ -40,7 +40,7 @@ class NMFTests(unittest.TestCase):
             random_state=4,
             shuffle=True
         ).fit(self.X)
-        actual = SpectralNMF(3, max_iter=30, tol=0., seed=4).fit(self.X, self.wave)
+        actual = SpectralNMF(3).fit(self.X, self.wave, max_iter=30, tol=0., seed=4)
         np.testing.assert_array_equal(actual.components_, expected.components_)
         self.assertEqual(actual.diagnostics['n_iter'], expected.n_iter_)
         self.assertTrue(actual.diagnostics['iteration_limit_reached'])
@@ -62,9 +62,6 @@ class NMFTests(unittest.TestCase):
                 weights = reference.fit_transform(matrix)
                 model = SpectralNMF(
                     3,
-                    max_iter=30,
-                    tol=0.,
-                    seed=4,
                     matrix_format='sparse' if sparse.issparse(matrix) else 'dense'
                 )
                 # A diagnostic must not start an independent iterative weight solve.
@@ -73,7 +70,7 @@ class NMFTests(unittest.TestCase):
                     'transform',
                     side_effect=AssertionError('Unexpected weight solve')
                 ):
-                    model.fit(matrix, self.wave, residual_samples=7)
+                    model.fit(matrix, self.wave, residual_samples=7, max_iter=30, tol=0., seed=4)
                 rows = np.sort(np.random.default_rng(4).choice(len(self.X), size=7, replace=False))
                 residual = self.X[rows].astype(np.float64) - weights[rows].astype(np.float64) @ reference.components_.astype(np.float64)
                 self.assertAlmostEqual(
@@ -96,28 +93,20 @@ class NMFTests(unittest.TestCase):
                 expected.partial_fit(self.X[np.sort(order[start:start + 7])])
         actual = SpectralNMF(
             3,
-            solver='minibatch',
-            seed=4,
-            max_epochs=2,
-            batch_size=7,
-            check_interval=100,
-            tol=0.
-        ).fit(self.X, self.wave)
+        ).fit(
+            self.X, self.wave, solver='minibatch', seed=4, max_epochs=2,
+            batch_size=7, check_interval=100, tol=0.
+        )
         np.testing.assert_array_equal(actual.components_, expected.components_)
         self.assertEqual(actual.diagnostics['epochs'], 2)
         self.assertEqual(actual.diagnostics['batches_seen'], 8)
 
     def test_minibatch_stopping_and_checkpoint(self):
         with TemporaryDirectory() as directory:
-            model = SpectralNMF(
-                3,
-                solver='minibatch',
-                max_epochs=5,
-                batch_size=6,
-                tol=1e6,
-                tol_batches=2,
-                check_interval=1
-            ).fit(self.X, self.wave, cache=directory)
+            model = SpectralNMF(3).fit(
+                self.X, self.wave, cache=directory, solver='minibatch', max_epochs=5,
+                batch_size=6, tol=1e6, tol_batches=2, check_interval=1
+            )
             self.assertTrue(model.diagnostics['converged'])
             self.assertEqual(model.diagnostics['batches_seen'], 2)
             checkpoints = list(Path(directory).glob('nmf_F_last_epoch_*.json'))
@@ -132,7 +121,7 @@ class NMFTests(unittest.TestCase):
 
     def test_roundtrip_arbitrary_wave_and_shared_telluric_solver(self):
         with TemporaryDirectory() as directory:
-            model = TelluricNMF(3, max_iter=20, tol=0.).fit(self.X, self.wave, cache=directory)
+            model = TelluricNMF(3).fit(self.X, self.wave, cache=directory, max_iter=20, tol=0.)
             loaded = TelluricNMF.load(model.cache_path)
             np.testing.assert_array_equal(loaded.wavelengths, self.wave)
             np.testing.assert_array_equal(loaded.transform(self.X), model.transform(self.X))
@@ -157,7 +146,7 @@ class NMFTests(unittest.TestCase):
             reference_frame='stellar_rest',
             R_out=115000
         )
-        model = SpectralNMF(3, max_iter=10).fit(self.X, self.wave, preprocessing=settings)
+        model = SpectralNMF(3).fit(self.X, self.wave, preprocessing=settings, max_iter=10)
         self.assertEqual(model.preprocessing, settings)
         with TemporaryDirectory() as directory:
             data = PreparedSpectra(
@@ -166,13 +155,13 @@ class NMFTests(unittest.TestCase):
                 settings,
                 {'count': len(self.X), 'ids': ['example']}
             )
-            fitted = SpectralNMF(3, max_iter=10).fit(data, cache=directory)
+            fitted = SpectralNMF(3).fit(data, cache=directory, max_iter=10)
             loaded = SpectralNMF.load(cache=directory, params=fitted.params)
             self.assertEqual(loaded.preprocessing, settings)
             np.testing.assert_array_equal(loaded.components_, fitted.components_)
 
     def test_fixed_basis_weight_solves_do_not_retrain(self):
-        model = SpectralNMF(3, max_iter=10).fit(self.X, self.wave)
+        model = SpectralNMF(3).fit(self.X, self.wave, max_iter=10)
         before = model.components_.copy()
         weights = model.transform(self.X)
         np.testing.assert_array_equal(before, model.components_)
@@ -252,7 +241,7 @@ class NMFTests(unittest.TestCase):
         loader.wave_out = self.wave; loader.root = Path('/example/bosz'); loader.calls = []
         selection = np.array([2, 0])
         with TemporaryDirectory() as directory:
-            model = SpectralNMF(2, max_iter=10)
+            model = SpectralNMF(2)
             expected_params = model.parameters_for(loader, selection=selection)
             self.assertEqual(loader.calls, [])
             fitted = model.fit(loader, selection=selection, matrix_cache=directory)
@@ -284,18 +273,14 @@ class NMFTests(unittest.TestCase):
                             observed.append(sparse.issparse(matrix))
                             return original(estimator, matrix, *args, **kwargs)
 
-                        model = trainer(
-                            3,
-                            solver=solver,
-                            matrix_format=matrix_format,
-                            max_iter=10,
-                            tol=0.,
-                            max_epochs=1,
-                            batch_size=6,
-                            check_interval=1000
-                        )
+                        model = trainer(3, matrix_format=matrix_format)
                         with patch.object(cls, method, new=checked_fit):
-                            model.fit(source, self.wave, cache=directory)
+                            fit_options = dict(solver=solver, tol=0., cache=directory)
+                            fit_options.update(
+                                dict(max_iter=10) if solver == 'cd'
+                                else dict(max_epochs=1, batch_size=6, check_interval=1000)
+                            )
+                            model.fit(source, self.wave, **fit_options)
                         self.assertTrue(observed)
                         self.assertEqual(set(observed), {matrix_format == 'sparse'})
                         loaded = trainer.load(cache=directory, params=model.params)
@@ -311,8 +296,8 @@ class NMFTests(unittest.TestCase):
     def test_invalid_and_unfitted_inputs(self):
         with self.assertRaises(ValueError):
             SpectralNMF(1.5)
-        self.assertEqual(SpectralNMF().config['tol'], 0.)
-        self.assertEqual(SpectralNMF(solver='minibatch').config['tol'], 1e-4)
+        with self.assertRaises(TypeError):
+            SpectralNMF(solver='minibatch')
         model = SpectralNMF(3)
         self.assertIsNone(model.components_)
         with self.assertRaises(ValueError):
@@ -389,11 +374,11 @@ class BOSZPreparationTests(unittest.TestCase):
         for selection, expected in cases:
             with self.subTest(selection=selection), TemporaryDirectory() as directory:
                 loader = _DebugBOSZ()
-                model = SpectralNMF(1, max_iter=5)
-                params = model.parameters_for(loader, selection=selection)
+                model = SpectralNMF(1)
+                params = model.parameters_for(loader, selection=selection, max_iter=5)
                 self.assertEqual(params['source_manifest']['count'], 2)
                 self.assertEqual(loader.read_rows, [])
-                model.fit(loader, selection=selection, cache=directory)
+                model.fit(loader, selection=selection, cache=directory, max_iter=5)
                 self.assertEqual(loader.read_rows, expected)
                 self.assertEqual(model.params, params)
                 self.assertEqual(model.diagnostics['residual_samples'], 2)
@@ -467,12 +452,11 @@ class BOSZPreparationTests(unittest.TestCase):
                 )
                 model = SpectralNMF(
                     2,
-                    max_iter=5,
-                    tol=0.,
-                    sparse_tol=0.,
                     matrix_format=matrix_format
                 )
-                params = model.parameters_for(loader, selection=selection)
+                params = model.parameters_for(
+                    loader, selection=selection, max_iter=5, tol=0., sparse_tol=0.
+                )
                 self.assertEqual(params['preprocessing'], prepared.preprocessing)
                 results[matrix_format] = params
                 loader.read_rows.clear()
@@ -486,7 +470,10 @@ class BOSZPreparationTests(unittest.TestCase):
                 self.assertEqual(loader.read_rows, [])
                 self.assertEqual(sparse.issparse(cached.optical_depth), matrix_format == 'sparse')
                 # Dense cache hits are read-only memory maps: fitting must accept them.
-                model.fit(loader, selection=selection, matrix_cache=directory)
+                model.fit(
+                    loader, selection=selection, matrix_cache=directory,
+                    max_iter=5, tol=0., sparse_tol=0.
+                )
                 self.assertEqual(loader.read_rows, [])
             self.assertNotEqual(results['dense'], results['sparse'])
         with self.assertRaises(ValueError):

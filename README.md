@@ -103,10 +103,11 @@ spectra = BOSZSpectra(
 )
 selection = select_bosz(spectra)  # MARCS atmospheres, Teff <= 8000 K.
 
-stellar = SpectralNMF(
-    n_components=16, max_iter=500, tol=1e-4, sparse_tol=0.0, matrix_format="dense",
+stellar = SpectralNMF(n_components=16, matrix_format="dense")
+stellar.fit(
+    spectra, selection=selection, cache="cache/stellar",
+    max_iter=500, tol=1e-4, sparse_tol=0.0,
 )
-stellar.fit(spectra, selection=selection, cache="cache/stellar")
 print(stellar.cache_path)
 print(stellar.diagnostics)
 ```
@@ -160,6 +161,27 @@ match between jobs; their defaults are `dense` and `1`. For example, use
 `--row-stride 3` on both only if you intend to train on every third selected spectrum.
 The NMF job checks for the matching prepared matrix and exits if preprocessing has not
 produced it. To change its thread count, use `NMF_THREADS=8 sbatch runs/nmf_harps.sh`.
+The NMF solver defaults to full coordinate descent (`--solver cd`). To submit full and
+mini-batch runs in parallel with distinct Slurm names and log files, run:
+
+```bash
+sbatch --job-name=nmf_harps_full runs/nmf_harps.sh --solver cd
+sbatch --job-name=nmf_harps_minibatch runs/nmf_harps.sh --solver minibatch
+```
+
+Both jobs use the same prepared matrix, but save distinct basis artifacts. Each requests
+512G of RAM, so the scheduler must have enough free capacity to run both at once. If the
+full prepared matrix already exists, debug NMF jobs can use its first 1,000 canonical rows:
+
+```bash
+sbatch --job-name=nmf_harps_debug_full runs/nmf_harps.sh --solver cd --debug-max-spectra 1000
+sbatch --job-name=nmf_harps_debug_minibatch runs/nmf_harps.sh --solver minibatch --debug-max-spectra 1000
+```
+
+The debug cap and row stride must match between preprocessing and NMF. The cap selects up
+to 1,000 MARCS vectors in the same canonical order as the full matrix. If neither a matching
+debug matrix nor a compatible full matrix exists, prepare the debug subset first with
+`sbatch --job-name=preprocess_harps_debug runs/preprocess_harps.sh --debug-max-spectra 1000`.
 
 At full selection, the prepared matrix is about **431 GiB** before overhead. The processed
 spectra cache is also about **431 GiB**, so allow roughly **862 GiB** across the two cache
@@ -222,12 +244,11 @@ For minibatch training, configure the same trainer with:
 ```python
 stellar = SpectralNMF(
     n_components=16,
-    solver="minibatch",
-    batch_size=256,
-    max_epochs=1000,
-    tol=1e-4,
 )
-stellar.fit(spectra, selection=selection, cache="cache/stellar")
+stellar.fit(
+    spectra, selection=selection, cache="cache/stellar",
+    solver="minibatch", batch_size=256, max_epochs=1000, tol=1e-4,
+)
 ```
 
 Full NMF uses `max_iter` and a default stellar tolerance of zero, which runs the iteration

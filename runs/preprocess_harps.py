@@ -20,6 +20,12 @@ parser.add_argument(
     help="Keep every n-th MARCS grid spectrum (default: 1, use all selected spectra)",
 )
 parser.add_argument(
+    "--debug-max-spectra",
+    type=int,
+    default=None,
+    help="Limit the MARCS selection to this many spectra for an end-to-end debug run",
+)
+parser.add_argument(
     "--n-workers",
     type=int,
     default=-1,
@@ -31,16 +37,24 @@ if args.n_workers == 0 or args.n_workers < -1:
     parser.error("--n-workers must be -1 or a positive integer")
 if args.row_stride < 1:
     parser.error("--row-stride must be positive")
+if args.debug_max_spectra is not None and args.debug_max_spectra < 1:
+    parser.error("--debug-max-spectra must be positive")
 spectra, selection, trainer, cache = load_harps_training_data(
-    args.matrix_format, row_stride=args.row_stride
+    args.matrix_format,
+    row_stride=args.row_stride,
+    debug_max_spectra=args.debug_max_spectra,
 )
-print(f"Selected {len(selection):,} MARCS spectra (row stride {args.row_stride})", flush=True)
+print(
+    f"Selected {len(selection):,} MARCS spectra (row stride {args.row_stride}, "
+    f"debug cap {args.debug_max_spectra})",
+    flush=True
+)
 
 n_workers = None if args.n_workers == -1 else args.n_workers
 prepared = prepare_bosz(
     spectra,
     selection,
-    threshold=trainer.config['sparse_tol'],
+    threshold=trainer.fit_config['sparse_tol'],
     floor=trainer.config['sparse_floor'],
     n_workers=n_workers,
     matrix_cache=cache,

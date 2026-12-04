@@ -8,15 +8,19 @@ from src.model import SpectralNMF, TelluricNMF, NMFCache, CacheMiss
 from src.preparation import select_bosz
 
 
-def load_or_fit(model, data, cache, **kwargs):
-    params = model.parameters_for(data, **kwargs)
+def load_or_fit(model, data, cache, *, fit_options=None, **kwargs):
+    fit_options = {} if fit_options is None else dict(fit_options)
+    solver = fit_options.pop('solver', 'cd')
+    params = model.parameters_for(data, solver=solver, **kwargs, **fit_options)
     try:
         fitted = type(model).load(cache=cache, params=params)
         print(f'Loaded {fitted.role} basis: {fitted.cache_path}', flush=True)
         return fitted
     except CacheMiss:
         print(f'Training {model.role} basis', flush=True)
-        fitted = model.fit(data, cache=cache, matrix_cache=cache, **kwargs)
+        fitted = model.fit(
+            data, cache=cache, matrix_cache=cache, solver=solver, **kwargs, **fit_options
+        )
         print(f'Cached {fitted.role} basis: {fitted.cache_path}', flush=True)
         print(f'Diagnostics: {fitted.diagnostics}', flush=True)
         return fitted
@@ -40,17 +44,18 @@ def main():
     )
     selection = select_bosz(bosz, atmos=('mp', 'ms'), teff_max=None)
     stellar = load_or_fit(
-        SpectralNMF(
+        SpectralNMF(),
+        bosz,
+        NMFCache(bosz.cache_dir),
+        selection=selection,
+        fit_options=dict(
+            sparse_tol=1e-2,
             max_iter=500,
             seed=0,
             tol=1e-4,
             init='nndsvda',
-            sparse_tol=1e-2,
             verbose=1
-        ),
-        bosz,
-        NMFCache(bosz.cache_dir),
-        selection=selection
+        )
     )
 
     # The telluric basis has its own processed-data and NMF caches.

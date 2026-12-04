@@ -175,8 +175,11 @@ class NMFCache:
             fcntl.flock(lock, fcntl.LOCK_EX)
             path, sidecar = self._paths(name, params)
             wave_path = path.with_suffix('.wavelengths.npy')
+            print(f'[NMF cache] Writing basis array: {path}', flush=True)
             self._atomic(path, lambda f: np.save(f, basis, allow_pickle=False))
+            print(f'[NMF cache] Writing wavelength array: {wave_path}', flush=True)
             self._atomic(wave_path, lambda f: np.save(f, wavelengths, allow_pickle=False))
+            print('[NMF cache] Computing array checksums', flush=True)
             arrays = {}
             for label, array, filename in [
                 ('basis', basis, path),
@@ -226,6 +229,33 @@ class NMFCache:
                 allow_nan=False
             ).encode()
             # The JSON sidecar is the completion record, so publish it last.
+            print(f'[NMF cache] Writing metadata completion record: {sidecar}', flush=True)
+            self._atomic(sidecar, lambda f: f.write(payload))
+            print(f'[NMF cache] Artifact complete: {path}', flush=True)
+        return path
+
+    def update_diagnostics(self, filepath, diagnostics):
+        """Atomically update diagnostics without rewriting a saved basis array."""
+        if not isinstance(diagnostics, dict):
+            raise ValueError('Diagnostics must be a dictionary')
+        path = Path(filepath)
+        sidecar = path.with_suffix('.json')
+        lock_path = path.parent / '.nmf_cache.lock'
+        with lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            metadata = self._read_json(sidecar)
+            basis = metadata.get('arrays', {}).get('basis', {})
+            if basis.get('filename') != path.name:
+                raise CacheValidationError(f'Metadata does not refer to basis: {path}')
+            metadata['diagnostics'] = diagnostics
+            payload = json.dumps(
+                metadata,
+                indent=2,
+                sort_keys=True,
+                default=_json_default,
+                allow_nan=False
+            ).encode()
+            print(f'[NMF cache] Updating diagnostics metadata: {sidecar}', flush=True)
             self._atomic(sidecar, lambda f: f.write(payload))
         return path
 

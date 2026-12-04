@@ -27,58 +27,25 @@ class _AbsorptionNMF:
         self,
         n_components,
         *,
-        solver='cd',
-        max_iter=10_000,
-        tol=None,
-        init='nndsvda',
-        seed=0,
-        shuffle=True,
-        max_epochs=1000,
-        batch_size=256,
-        tol_batches=3,
-        check_interval=50,
-        sparse_tol=None,
         sparse_floor=1e-10,
         matrix_format='dense',
-        verbose=0
     ):
-        if solver not in ('cd', 'minibatch'):
-            raise ValueError("solver must be 'cd' or 'minibatch'")
+        if (
+            not isinstance(n_components, (int, np.integer))
+            or isinstance(n_components, bool)
+            or n_components < 1
+        ):
+            raise ValueError('n_components must be a positive integer')
         if matrix_format not in ('dense', 'sparse'):
             raise ValueError("matrix_format must be 'dense' or 'sparse'")
-
-        # Resolve defaults before recording parameters for cache lookup.
-        if tol is None:
-            tol = 0. if solver == 'cd' else 1e-4
-        counts = (n_components, max_iter, max_epochs, batch_size, tol_batches, check_interval)
-        if any(
-            not isinstance(value, (int, np.integer))
-            or isinstance(value, bool)
-            or value < 1
-            for value in counts
-        ) or not np.isfinite(tol) or tol < 0:
-            raise ValueError('Component counts, iteration limits, and intervals must be positive; tol >= 0')
-        if sparse_tol is None:
-            sparse_tol = .01 if solver == 'cd' else 1e-6
-        if sparse_tol < 0 or not 0 < sparse_floor <= 1:
+        if not 0 < sparse_floor <= 1:
             raise ValueError('Invalid sparse optical-depth settings')
         self.config = dict(
             n_components=int(n_components),
-            solver=solver,
-            max_iter=int(max_iter),
-            tol=float(tol),
-            init=init,
-            seed=int(seed),
-            shuffle=bool(shuffle),
-            max_epochs=int(max_epochs),
-            batch_size=int(batch_size),
-            tol_batches=int(tol_batches),
-            check_interval=int(check_interval),
-            sparse_tol=float(sparse_tol),
             sparse_floor=float(sparse_floor),
             matrix_format=matrix_format,
-            verbose=int(verbose)
         )
+        self.fit_config = None
 
         # Fitted state is populated by fit() or load().
         self.components_ = None
@@ -96,9 +63,36 @@ class _AbsorptionNMF:
 
     @property
     def cache_name(self):
+        solver = (self.fit_config or {}).get('solver', 'cd')
         if self.role == 'telluric':
-            return 'nmf_G' if self.config['solver'] == 'cd' else 'nmf_G_batch'
-        return 'nmf_F_full' if self.config['solver'] == 'cd' else 'nmf_F'
+            return 'nmf_G' if solver == 'cd' else 'nmf_G_batch'
+        return 'nmf_F_full' if solver == 'cd' else 'nmf_F'
+
+    def _fit_config(self, solver, options):
+        if solver not in ('cd', 'minibatch'):
+            raise ValueError("solver must be 'cd' or 'minibatch'")
+        if self.role == 'telluric':
+            defaults = dict(init=None, shuffle=False, tol=1e-4)
+        else:
+            defaults = dict(init='nndsvda', shuffle=True, tol=0. if solver == 'cd' else 1e-4)
+        defaults.update(seed=0, verbose=0, sparse_tol=.01 if solver == 'cd' else 1e-6)
+        if solver == 'cd':
+            defaults.update(max_iter=10_000)
+        else:
+            defaults.update(max_epochs=1000, batch_size=256, tol_batches=3, check_interval=50)
+        unknown = set(options) - set(defaults)
+        if unknown:
+            raise TypeError(f"Unexpected {solver} fit option(s): {', '.join(sorted(unknown))}")
+        defaults.update(options)
+        counts = [defaults['max_iter']] if solver == 'cd' else [
+            defaults['max_epochs'], defaults['batch_size'], defaults['tol_batches'], defaults['check_interval']
+        ]
+        if any(
+            not isinstance(value, (int, np.integer)) or isinstance(value, bool) or value < 1
+            for value in [self.n_components, *counts]
+        ) or not np.isfinite(defaults['tol']) or defaults['tol'] < 0 or defaults['sparse_tol'] < 0:
+            raise ValueError('Component counts, iteration limits, and intervals must be positive; tol >= 0')
+        return dict(solver=solver, **defaults)
 
     def _describe(
         self,
@@ -119,7 +113,7 @@ class _AbsorptionNMF:
             return describe_bosz(
                 data,
                 selection,
-                threshold=self.config['sparse_tol'],
+                threshold=(self.fit_config or self._fit_config('cd', {}))['sparse_tol'],
                 floor=self.config['sparse_floor'],
                 matrix_format=self.config['matrix_format']
             )
@@ -137,33 +131,60 @@ class _AbsorptionNMF:
             selection=selection
         )
 
-    def parameters_for(self, data, wavelengths=None, **kwargs):
+    def parameters_for(self, data, wavelengths=None, *, solver='cd', **kwargs):
         """Compute complete cache identity without fitting or preparing raw BOSZ flux."""
-        wave, preprocessing, manifest, _ = self._describe(data, wavelengths, **kwargs)
-        return self._parameters(wave, preprocessing, manifest)
+        fit_keys = set(self._fit_config(solver, {})) - {'solver'}
+        fit_options = {key: kwargs.pop(key) for key in list(kwargs) if key in fit_keys}
+        previous = self.fit_config
+        self.fit_config = self._fit_config(solver, fit_options)
+        try:
+            wave, preprocessing, manifest, _ = self._describe(data, wavelengths, **kwargs)
+            return self._parameters(wave, preprocessing, manifest)
+        finally:
+            self.fit_config = previous
 
     def _parameters(self, wave, preprocessing, manifest):
         return dict(
             role=self.role,
-            algorithm_version=2,
-            training={k: v for k, v in self.config.items() if k != 'verbose'},
+            algorithm_version=3,
+            training={
+                **self.config,
+                **{k: v for k, v in (self.fit_config or self._fit_config('cd', {})).items() if k != 'verbose'}
+            },
             wavelength_sha256=array_digest(np.asarray(wave, dtype=np.float64)),
             preprocessing=preprocessing,
             source_manifest=manifest
         )
 
-    def fit(
+    def fit(self, *args, **kwargs):
+        """Dispatch to coordinate-descent or minibatch fitting."""
+        solver = kwargs.pop('solver', 'cd')
+        if solver == 'cd':
+            return self.fit_cd(*args, **kwargs)
+        if solver == 'minibatch':
+            return self.fit_minibatch(*args, **kwargs)
+        raise ValueError("solver must be 'cd' or 'minibatch'")
+
+    def fit_cd(self, *args, **kwargs):
+        return self._fit(*args, solver='cd', **kwargs)
+
+    def fit_minibatch(self, *args, **kwargs):
+        return self._fit(*args, solver='minibatch', **kwargs)
+
+    def _fit(
         self,
         data,
         wavelengths=None,
         *,
+        solver,
         selection=None,
         preprocessing=None,
         source_ids=None,
         cache=None,
         matrix_cache=None,
         n_workers=1,
-        residual_samples=20_000
+        residual_samples=20_000,
+        **fit_options
     ):
         """Train explicitly; dense/sparse matrix inputs are already negative-log flux.
 
@@ -172,6 +193,8 @@ class _AbsorptionNMF:
         Matrix values are used as supplied: thresholding belongs to preprocessing.
         Configured caches save results; this method never silently substitutes a cached fit.
         """
+        self.fit_config = self._fit_config(solver, fit_options)
+        print('[NMF] Describing training data', flush=True)
         wave, settings, manifest, rows = self._describe(
             data,
             wavelengths,
@@ -179,6 +202,7 @@ class _AbsorptionNMF:
             preprocessing=preprocessing,
             source_ids=source_ids
         )
+        print('[NMF] Preparing training matrix', flush=True)
         params = self._parameters(wave, settings, manifest)
         if isinstance(data, PreparedSpectra):
             X = data.optical_depth
@@ -186,7 +210,7 @@ class _AbsorptionNMF:
             X = prepare_bosz(
                 data,
                 rows,
-                threshold=self.config['sparse_tol'],
+                threshold=self.fit_config['sparse_tol'],
                 floor=self.config['sparse_floor'],
                 n_workers=n_workers,
                 matrix_cache=matrix_cache,
@@ -196,6 +220,11 @@ class _AbsorptionNMF:
             X = data.M if selection is None else data.M[rows]
         else:
             X = data if selection is None else data[rows]
+        print(
+            f'[NMF] Training matrix selected: shape={X.shape}, dtype={X.dtype}, '
+            f'type={type(X).__name__}',
+            flush=True
+        )
         if self.config['matrix_format'] == 'sparse':
             X = sparse.csr_matrix(X)
         else:
@@ -213,10 +242,16 @@ class _AbsorptionNMF:
         validate_basis(np.zeros((1, len(wave))), np.asarray(wave, dtype=np.float64))
         if X.dtype not in (np.dtype('float32'), np.dtype('float64')):
             X = X.astype(np.float64)
-        if self.config['init'] in ('nndsvd', 'nndsvda', 'nndsvdar') and self.n_components > min(X.shape):
+        cfg = self.fit_config
+        if cfg['init'] in ('nndsvd', 'nndsvda', 'nndsvdar') and self.n_components > min(X.shape):
             raise ValueError('NNDSVD requires n_components <= min(training rows, pixels)')
         if residual_samples < 1:
             raise ValueError('residual_samples must be positive')
+        print(
+            f'[NMF] Training matrix validated: shape={X.shape}, dtype={X.dtype}, '
+            f'solver={solver}',
+            flush=True
+        )
         self.components_ = None
         self.params, self.preprocessing, self.source_manifest = params, settings, manifest
         self.wavelengths = np.asarray(wave, dtype=np.float64).copy()
@@ -225,16 +260,17 @@ class _AbsorptionNMF:
 
         # Retain the fitted weights so CD diagnostics do not launch a second solve.
         training_weights = None
-        if self.config['solver'] == 'cd':
+        print('[NMF] Starting optimizer', flush=True)
+        if solver == 'cd':
             model = NMF(
                 n_components=self.n_components,
-                init=self.config['init'],
+                init=cfg['init'],
                 solver='cd',
-                max_iter=self.config['max_iter'],
-                tol=self.config['tol'],
-                random_state=self.config['seed'],
-                shuffle=self.config['shuffle'],
-                verbose=self.config['verbose']
+                max_iter=cfg['max_iter'],
+                tol=cfg['tol'],
+                random_state=cfg['seed'],
+                shuffle=cfg['shuffle'],
+                verbose=cfg['verbose']
             )
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter('always', ConvergenceWarning)
@@ -242,29 +278,58 @@ class _AbsorptionNMF:
             iteration_limit = any(issubclass(item.category, ConvergenceWarning) for item in caught)
             self.diagnostics = dict(
                 n_iter=int(model.n_iter_),
-                iteration_limit_reached=bool(model.n_iter_ >= self.config['max_iter']),
+                iteration_limit_reached=bool(model.n_iter_ >= cfg['max_iter']),
                 convergence_warning=iteration_limit,
-                converged=bool(model.n_iter_ < self.config['max_iter'])
+                converged=bool(model.n_iter_ < cfg['max_iter'])
             )
             for item in caught:
                 warnings.warn(item.message, item.category, stacklevel=2)
         else:
-            model, diagnostics = self._fit_minibatch(X, cache)
+            model, diagnostics = self._run_minibatch(X, cache)
             self.diagnostics = diagnostics
+        print('[NMF] Optimizer finished; preparing fitted basis', flush=True)
         self.components_ = model.components_.copy()
         validate_basis(self.components_, self.wavelengths)
 
         # Keep reconstruction quality separate from the optimizer's stopping status.
         self.diagnostics['fit_seconds'] = time.perf_counter() - started
+        if cache is not None:
+            print(
+                f'[NMF] Saving fitted basis before residual diagnostics to '
+                f'{getattr(cache, "directory", cache)}',
+                flush=True
+            )
+            self.save(cache)
+            print(f'[NMF] Fitted basis is available at {self.cache_path}', flush=True)
+
         started = time.perf_counter()
+        print(
+            f'[NMF] Starting residual diagnostics: sample_limit={residual_samples}',
+            flush=True
+        )
         self.diagnostics.update(self._residuals(X, residual_samples, weights=training_weights))
         self.diagnostics['evaluation_seconds'] = time.perf_counter() - started
+        print(
+            f'[NMF] Residual diagnostics finished in '
+            f'{self.diagnostics["evaluation_seconds"]:.1f}s',
+            flush=True
+        )
         if cache is not None:
-            self.save(cache)
+            cache_store = cache if isinstance(cache, NMFCache) else NMFCache(cache)
+            print('[NMF] Updating saved basis diagnostics', flush=True)
+            try:
+                cache_store.update_diagnostics(self.cache_path, self.diagnostics)
+                print('[NMF] Saved basis diagnostics updated', flush=True)
+            except Exception as exc:
+                warnings.warn(
+                    f'Basis was saved, but its residual diagnostics could not be recorded: {exc}',
+                    RuntimeWarning,
+                    stacklevel=2
+                )
         return self
 
-    def _fit_minibatch(self, X, cache):
-        cfg = self.config
+    def _run_minibatch(self, X, cache):
+        cfg = self.fit_config
         # Match the previous partial_fit procedure: initialization defaults to sklearn's choice.
         model = MiniBatchNMF(
             n_components=self.n_components,
@@ -285,6 +350,7 @@ class _AbsorptionNMF:
             unit='epoch',
             disable=not cfg['verbose']
         ):
+            print(f'[NMF] Mini-batch epoch {epoch + 1} starting', flush=True)
             order = rng.permutation(X.shape[0])
             for start in range(0, len(order), cfg['batch_size']):
                 rows = np.sort(order[start:start + cfg['batch_size']])
@@ -308,6 +374,7 @@ class _AbsorptionNMF:
                     break
             self.components_ = model.components_.copy()
             if cache is not None:
+                print(f'[NMF] Saving mini-batch checkpoint for epoch {epoch + 1}', flush=True)
                 self.save(
                     cache,
                     name=self.cache_name + '_last_epoch',
@@ -318,6 +385,12 @@ class _AbsorptionNMF:
                         converged=converged
                     )
                 )
+                print(f'[NMF] Mini-batch checkpoint saved for epoch {epoch + 1}', flush=True)
+            print(
+                f'[NMF] Mini-batch epoch {epoch + 1} finished '
+                f'({batches_seen} batches total)',
+                flush=True
+            )
             if converged:
                 break
         return model, dict(
@@ -360,18 +433,24 @@ class _AbsorptionNMF:
             solver='cd',
             max_iter=max_iter,
             tol=tol,
-            random_state=self.config['seed'],
-            shuffle=self.config['shuffle']
+            random_state=(self.fit_config or self._fit_config('cd', {}))['seed'],
+            shuffle=(self.fit_config or self._fit_config('cd', {}))['shuffle']
         )
         return weights
 
     def _residuals(self, X, n_samples, *, weights=None):
         self._require_fitted()
         # Use the same sampled rows when comparing fits with the same seed.
-        rng = np.random.default_rng(self.config['seed'])
+        rng = np.random.default_rng((self.fit_config or self._fit_config('cd', {}))['seed'])
         rows = np.sort(rng.choice(X.shape[0], size=min(n_samples, X.shape[0]), replace=False))
         error = norm = 0.
         for start in range(0, len(rows), 1024):
+            stop = min(start + 1024, len(rows))
+            print(
+                f'[NMF] Residual batch {start // 1024 + 1}/'
+                f'{(len(rows) + 1023) // 1024} starting (rows {start}:{stop})',
+                flush=True
+            )
             batch = X[rows[start:start + 1024]]
             target = batch.toarray().astype(np.float64) if sparse.issparse(batch) else np.asarray(batch, dtype=np.float64)
             # CD already fitted W and H together: evaluate that reconstruction directly.
@@ -380,6 +459,10 @@ class _AbsorptionNMF:
             residual = target - np.asarray(batch_weights, dtype=np.float64) @ self.components_.astype(np.float64)
             error += float(np.sum(residual**2))
             norm += float(np.sum(target**2))
+            print(
+                f'[NMF] Residual batch {start // 1024 + 1} finished',
+                flush=True
+            )
         return dict(
             residual_samples=len(rows),
             residual_weight_source='fixed_basis_transform' if weights is None else 'training_fit',
@@ -430,25 +513,29 @@ class _AbsorptionNMF:
         saved = artifact.metadata['params']
         config = dict(saved.get('training', {}))
         if config:
-            model = cls(**config)
-        else:
-            # Legacy sidecars have flat solver settings; preserve every setting they recorded.
-            allowed = {
-                'max_iter',
-                'tol',
-                'init',
-                'seed',
-                'shuffle',
-                'max_epochs',
-                'batch_size',
-                'tol_batches',
-                'check_interval',
-                'sparse_tol',
-                'sparse_floor'
+            static = {
+                key: config[key]
+                for key in ('n_components', 'matrix_format', 'sparse_floor')
+                if key in config
             }
-            config = {key: value for key, value in saved.items() if key in allowed}
-            config['solver'] = 'minibatch' if saved.get('solver') == 'minibatch' else 'cd'
-            model = cls(n_components=artifact.basis.shape[0], **config)
+            model = cls(**static)
+            solver = config.get('solver', 'cd')
+            fit_keys = set(model._fit_config(solver, {})) - {'solver'}
+            model.fit_config = model._fit_config(
+                solver,
+                {key: value for key, value in config.items() if key in fit_keys}
+            )
+        else:
+            # Legacy sidecars stored all training options together.
+            allowed = {
+                'max_iter', 'tol', 'init', 'seed', 'shuffle', 'max_epochs',
+                'batch_size', 'tol_batches', 'check_interval', 'sparse_tol'
+            }
+            legacy = {key: value for key, value in saved.items() if key in allowed}
+            solver = 'minibatch' if saved.get('solver') == 'minibatch' else 'cd'
+            static = {key: saved[key] for key in ('matrix_format', 'sparse_floor') if key in saved}
+            model = cls(n_components=artifact.basis.shape[0], **static)
+            model.fit_config = model._fit_config(solver, legacy)
         model.components_, model.wavelengths = artifact.basis, artifact.wavelengths
         model.params, model.preprocessing = saved, artifact.metadata['preprocessing']
         model.source_manifest, model.diagnostics = artifact.metadata['source_manifest'], artifact.metadata['diagnostics']
@@ -468,6 +555,4 @@ class TelluricNMF(_AbsorptionNMF):
     role = 'telluric'
 
     def __init__(self, n_components=4, **kwargs):
-        defaults = dict(tol=1e-4, init=None, shuffle=False)
-        defaults.update(kwargs)
-        super().__init__(n_components, **defaults)
+        super().__init__(n_components, **kwargs)
