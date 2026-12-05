@@ -123,6 +123,88 @@ def pick_repeats(base, root):
     write_json(root / 'repeat_selection.json', picks)
 
 
+def write_report(endpoints, root, destination):
+    meta = json.loads((root / 'prepared.json').read_text())
+    base = endpoints[endpoints['mode'] == 'base']
+    repeats = endpoints[endpoints['mode'] == 'repeat']
+    cd = endpoints[endpoints['mode'] == 'cd']
+    pilots = endpoints[endpoints['mode'] == 'pilot']
+    lines = [
+        '# BOSZ NMF benchmark',
+        '',
+        f'Grid coverage is **{len(base)}/72** base runs and **{len(repeats)}/24** seed repeats.',
+        '',
+        '## Method',
+        '',
+        f'The training matrix contains {meta["shape"][0]:,} spectra and '
+        f'{meta["shape"][1]:,} wavelength pixels between 3800 and 4200 Å. '
+        f'The same {meta["validation_rows"]} held-out spectra were used for every run. '
+        'The train and validation sets use disjoint temperature, gravity and metallicity groups.',
+        '',
+        f'The training optical-depth cutoff was {meta["threshold"]:.4g}, equivalent to '
+        f'zeroing absorption shallower than {(1-np.exp(-meta["threshold"]))*100:.1f}% '
+        f'in normalized flux. The retained density was {meta["density"]:.2%} and the '
+        f'training array used {meta["dense_bytes"]/2**30:.2f} GiB in dense format or '
+        f'{meta["sparse_bytes"]/2**30:.2f} GiB in CSR. This benchmark measures compute '
+        'and reconstruction under that aggressive cutoff. Generalizing to production '
+        'training would require measuring milder thresholds.',
+        '',
+        'Validation holds the basis fixed and solves nonnegative coefficients on '
+        'unthresholded spectra. Relative optical-depth error and flux RMSE are lower '
+        'when reconstruction improves. Times include initialization and optimizer updates. '
+        'Matrix loading and validation have separate timings. Wall time can vary across '
+        'Slurm nodes, even at the same CPU count.',
+        '',
+        '## Pilot and CD reference',
+        '',
+    ]
+    for row in pilots.itertuples():
+        lines.append(f'- The {row.format} pilot ran {row.epoch:.0f} epochs in '
+                     f'{row.optimizer_seconds:.1f} s with relative error {row.relative_error:.5f}.')
+    for row in cd.itertuples():
+        lines.append(f'- Dense CD at K={row.k} ended after {row.iterations:.0f} iterations '
+                     f'({row.reason}) in {row.optimizer_seconds:.1f} s with relative '
+                     f'error {row.relative_error:.5f} and flux RMSE {row.flux_rmse:.5f}.')
+    if len(base):
+        lines.extend(['', '## Grid endpoints', '',
+                      '| Completed run | K | Batch | Format | Stop | Time (s) | Relative error | Flux RMSE |',
+                      '|---|---:|---:|---|---|---:|---:|---:|'])
+        for label, field in [('Lowest error', 'relative_error'), ('Shortest runtime', 'optimizer_seconds')]:
+            row = base.loc[base[field].idxmin()]
+            lines.append(f'| {label} | {row.k} | {row.batch_size} | {row["format"]} | {row.stop} | '
+                         f'{row.optimizer_seconds:.1f} | {row.relative_error:.5f} | {row.flux_rmse:.5f} |')
+        lines.extend(['', '| Stop | Converged | Epoch cap | Fixed budget |',
+                      '|---|---:|---:|---:|'])
+        for stop, label in zip(STOPS, LABELS):
+            reasons = base[base.stop == stop].reason.value_counts()
+            lines.append(f'| {label} | {reasons.get("converged", 0)} | '
+                         f'{reasons.get("epoch_cap", 0)} | {reasons.get("fixed_budget", 0)} |')
+        pairs = base.pivot(index=['k', 'batch_size', 'stop'], columns='format',
+                           values=['optimizer_seconds', 'relative_error']).dropna()
+        if len(pairs) and all((m, f) in pairs for m in ('optimizer_seconds', 'relative_error') for f in FORMATS):
+            ratio = pairs['optimizer_seconds']['sparse'] / pairs['optimizer_seconds']['dense']
+            delta = pairs['relative_error']['sparse'] - pairs['relative_error']['dense']
+            lines.extend(['', f'Across {len(pairs)} matched settings, the median sparse/dense '
+                          f'optimizer time ratio was {ratio.median():.2f} and the median '
+                          f'sparse minus dense relative error was {delta.median():+.5f}.'])
+    if len(repeats):
+        joined = pd.concat([base, repeats])
+        matches = ['k', 'batch_size', 'format', 'stop']
+        seed_stats = joined.groupby(matches).relative_error.agg(['count', 'min', 'max'])
+        seed_stats = seed_stats[seed_stats['count'] > 1]
+        spread = seed_stats['max'] - seed_stats['min']
+        lines.extend(['', '## Seed variation', '',
+                      f'Across {len(spread)} settings with multiple seeds, the median '
+                      f'maximum minus minimum relative error was {spread.median():.5f}.'])
+    lines.extend(['', '## Artifacts', '', '- [Validation trajectory](trajectory.png)',
+                  '- [Run endpoints](endpoints.csv)', '- [Checkpoint metrics](checkpoints.csv)',
+                  '- [Per-spectrum metrics](validation_spectra.csv)'])
+    if len(base):
+        lines.extend(['- [Validation error by setting](relative_error.png)',
+                      '- [Optimizer time by setting](optimizer_seconds.png)'])
+    (destination / 'README.md').write_text('\n'.join(lines) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
@@ -138,6 +220,7 @@ def main():
     if len(base):
         heatmaps(base, 'relative_error', 'Relative validation error', args.destination)
         heatmaps(base, 'optimizer_seconds', 'Optimizer wall time (s)', args.destination, log=True)
+    write_report(endpoints, args.root, args.destination)
     if args.pick_repeats:
         pick_repeats(base, args.root)
 
