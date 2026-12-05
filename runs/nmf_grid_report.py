@@ -159,6 +159,13 @@ def write_report(endpoints, root, destination):
         'Matrix loading and validation have separate timings. Wall time can vary across '
         'Slurm nodes, even at the same CPU count.',
         '',
+        'Mini-batch runs cross K = 8, 16, and 32 with batch sizes 64, 256, and 1024 '
+        'and both matrix formats. The stopping settings are a fixed 100 epochs or '
+        'relative basis change tolerances of 0.01, 0.001, and 0.0001. A tolerance run '
+        'checks every 50 updates, requires three consecutive qualifying checks, and '
+        'has a 1,000-epoch cap. The same check interval represents more spectra for '
+        'larger batches, so the tolerance interacts with batch size.',
+        '',
         '## Pilot and CD reference',
         '',
     ]
@@ -191,6 +198,16 @@ def write_report(endpoints, root, destination):
             lines.extend(['', f'Across {len(pairs)} matched settings, the median sparse/dense '
                           f'optimizer time ratio was {ratio.median():.2f} and the median '
                           f'sparse minus dense relative error was {delta.median():+.5f}.'])
+        if len(cd):
+            reference = cd.iloc[0]
+            comparable = base[base.k == reference.k]
+            faster = comparable[comparable.optimizer_seconds < reference.optimizer_seconds]
+            lower = comparable[comparable.relative_error <= reference.relative_error]
+            dominates = faster[faster.relative_error <= reference.relative_error]
+            lines.extend(['', f'At K={reference.k}, {len(faster)}/{len(comparable)} completed '
+                          f'mini-batch settings finished sooner than the CD reference, '
+                          f'{len(lower)}/{len(comparable)} matched or improved its relative '
+                          f'validation error, and {len(dominates)}/{len(comparable)} did both.'])
     if len(repeats):
         joined = pd.concat([base, repeats])
         matches = ['k', 'batch_size', 'format', 'stop']
