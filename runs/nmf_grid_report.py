@@ -127,7 +127,7 @@ def pick_repeats(base, root):
     write_json(root / 'repeat_selection.json', picks)
 
 
-def write_report(endpoints, root, destination):
+def write_report(endpoints, spectra, root, destination):
     meta = json.loads((root / 'prepared.json').read_text())
     base = endpoints[endpoints['mode'] == 'base']
     repeats = endpoints[endpoints['mode'] == 'repeat']
@@ -208,6 +208,21 @@ def write_report(endpoints, root, destination):
                           f'mini-batch settings finished sooner than the CD reference, '
                           f'{len(lower)}/{len(comparable)} matched or improved its relative '
                           f'validation error, and {len(dominates)}/{len(comparable)} did both.'])
+        best = base.loc[base.relative_error.idxmin()]
+        held_out = spectra[(spectra['mode'] == 'base') & (spectra.task == best.task)
+                           & (spectra.snapshot == best.snapshot)].copy()
+        held_out['temperature'] = pd.cut(
+            held_out.teff.str[1:].astype(float), [0, 4000, 5500, 7000, 8001], right=False)
+        by_temp = held_out.groupby('temperature', observed=True).agg(
+            count=('source_row', 'size'), squared_error=('tau_squared', 'sum'),
+            squared_target=('target_squared', 'sum'))
+        lines.extend(['', '## Held-out reconstruction by temperature', '',
+                      'These are the endpoint scores for the completed setting with the lowest '
+                      'overall relative validation error.',
+                      '', '| Temperature (K) | Spectra | Relative error |', '|---|---:|---:|'])
+        for interval, group in by_temp.iterrows():
+            score = np.sqrt(group.squared_error / group.squared_target)
+            lines.append(f'| {interval.left}–{interval.right} | {int(group["count"])} | {score:.5f} |')
     if len(repeats):
         joined = pd.concat([base, repeats])
         matches = ['k', 'batch_size', 'format', 'stop']
@@ -241,7 +256,7 @@ def main():
     if len(base):
         heatmaps(base, 'relative_error', 'Relative validation error', args.destination)
         heatmaps(base, 'optimizer_seconds', 'Optimizer wall time (s)', args.destination, log=True)
-    write_report(endpoints, args.root, args.destination)
+    write_report(endpoints, spectra, args.root, args.destination)
     if args.pick_repeats:
         pick_repeats(base, args.root)
 
