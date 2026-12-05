@@ -62,13 +62,14 @@ def trajectory(trace, destination):
                                label='CD reference', zorder=5)
                     ax.legend(fontsize=8)
             ax.set(title=f'{fmt.capitalize()} · K={k} · {subset.task.nunique()} runs', xscale='log')
+            if i == len(FORMATS) - 1:
+                ax.set_xlabel('Optimizer wall time (s)')
             ax.grid(alpha=0.2)
     from matplotlib.lines import Line2D
     handles = [Line2D([], [], color=c, label=l) for l, c in zip(LABELS, COLORS)]
     handles += [Line2D([], [], color='0.25', linestyle=s, label=f'Batch {b}')
                 for b, s in styles.items()]
     fig.legend(handles=handles, loc='outside lower center', ncols=7, fontsize=8)
-    fig.supxlabel('Optimizer wall time (s)')
     fig.supylabel('Relative validation optical-depth error')
     fig.suptitle('BOSZ held-out reconstruction · 3800–4200 Å')
     fig.savefig(destination / 'trajectory.png', dpi=170)
