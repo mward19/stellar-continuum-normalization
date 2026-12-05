@@ -147,7 +147,7 @@ def fit(args):
     if path.with_suffix('.json').exists():
         return
     meta = json.loads((args.out / 'prepared.json').read_text())
-    x = (np.load(args.out / 'dense.npy', mmap_mode='r') if fmt == 'dense'
+    x = (np.load(args.out / 'dense.npy') if fmt == 'dense'
          else sparse.load_npz(args.out / 'sparse.npz'))
     y = np.load(args.out / 'validation.npy')
     loading = time.perf_counter()-start
