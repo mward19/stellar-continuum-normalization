@@ -80,6 +80,7 @@ def prepare(args):
         raise ValueError('Source matrix shape or dtype mismatch')
     wave = np.geomspace(prep['wave_min'], prep['wave_max'], prep['D'])
     lo, hi = np.searchsorted(wave, [3800, 4200])
+    lo, hi = int(lo), int(hi)
     np.save(args.out / 'wave.npy', wave[lo:hi])
     np.save(args.out / 'validation.npy', source[val, lo:hi])
     with (args.out / 'split.csv').open('w', newline='') as stream:
