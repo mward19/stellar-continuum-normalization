@@ -17,42 +17,11 @@ from src.nmf_cache import NMFCache, CacheMiss, CacheValidationError
 C_KMS = 299792.458
 
 
-def _orders(values):
-    """Accept one order, rectangular arrays, or a sequence of unequal-length orders."""
-    try:
-        array = np.asarray(values, dtype=np.float64)
-    except ValueError:
-        array = None
-    if array is not None and array.ndim == 1:
-        orders = [array]
-    elif array is not None and array.ndim == 2:
-        orders = list(array)
-    elif array is None and isinstance(values, (list, tuple)):
-        orders = [np.asarray(order, dtype=np.float64) for order in values]
-    else:
-        raise ValueError('Expected a 1-D spectrum or a sequence of 1-D echelle orders')
-    if not orders or any(order.ndim != 1 or len(order) == 0 for order in orders):
-        raise ValueError('Orders must be nonempty one-dimensional arrays')
-    return orders
-
-
-def _restore(flat, template, orders):
-    try:
-        shape = np.asarray(template).shape
-    except ValueError:
-        shape = None
-    if shape is not None:
-        return flat.reshape(shape)
-    offsets = np.cumsum([0] + [len(order) for order in orders])
-    return tuple(flat[a:b] for a, b in zip(offsets[:-1], offsets[1:]))
-
-
 class ContinuumResponseBasis:
-    """Per-order response design matrix with an injectable basis function.
+    """Single-order response design matrix with an injectable basis function.
 
-    basis_function(wavelengths, n_modes) returns (pixels, n_modes), evaluated
-    on each full order before any bad-pixel masking. The default is the paper's
-    Fourier prescription, including its original absolute-wavelength phase.
+    basis_function(wavelength, n_modes) returns (pixels, n_modes), evaluated
+    on the full order before any bad-pixel masking.
     """
 
     def __init__(self, n_modes=9, *, basis_function=None):
@@ -62,26 +31,44 @@ class ContinuumResponseBasis:
         self.basis_function = basis_function or self.fourier_basis
 
     @staticmethod
-    def fourier_basis(wavelengths, n_modes):
-        wave = np.asarray(wavelengths, dtype=np.float64)
+    def fourier_basis(wavelength, n_basis):
+        """Build n_basis Fourier columns over one wavelength order."""
+        wavelength = np.asarray(wavelength, dtype=float)
+        span = wavelength.max() - wavelength.min()
+        # Center and scale the wavelengths
+        x = np.pi * (wavelength - wavelength.mean()) / span
+
+        columns = [np.ones_like(x)]  # constant term
+        k = 1
+
+        while len(columns) < n_basis:
+            columns.append(np.sin(k * x))
+            if len(columns) < n_basis:
+                columns.append(np.cos(k * x))
+            k += 1
+
+        return np.column_stack(columns)
+        #This function will take in the spectra as a data line and turn it into a matrix
+        #The columns of the matrix it contructs are one function, all the funtions together
+        # will be combined to model a continuum based on the the amount of basis vectors 
+        #selected later. I am a bit concered about how the data will be converted from an image
+        #to a data stream for conversion to a matrix. The when loop goes through each column
+        # add the repective function neccesary. Then the function will spit out a 2D matrix 
+        # that is N wavelengths and n_basis functions. 
+
+    def design_matrix(self, wavelength):
+        wave = np.asarray(wavelength, dtype=np.float64)
+        if wave.ndim != 1 or len(wave) == 0:
+            raise ValueError('Wavelengths must be a nonempty one-dimensional array')
         finite = wave[np.isfinite(wave)]
         if len(finite) < 2 or np.ptp(finite) <= 0:
-            raise ValueError('Each order requires at least two distinct finite wavelengths')
-        period = 2 * np.ptp(finite)
-        basis = np.empty((len(wave), n_modes))
-        # Preserve the original arithmetic order: tiny phase changes can affect ill-conditioned fits.
-        for j in range(1, n_modes + 1):
-            basis[:, j - 1] = np.cos(np.pi * (j - 1) / period * wave) if j % 2 else np.sin(np.pi * j / period * wave)
-        return basis
-
-    def design_matrix(self, order_wavelengths):
-        blocks = []
-        for wave in _orders(order_wavelengths):
-            block = np.asarray(self.basis_function(wave, self.n_modes), dtype=np.float64)
-            if block.shape != (len(wave), self.n_modes) or not np.isfinite(block[np.isfinite(wave)]).all():
-                raise ValueError('Continuum basis returned an invalid matrix')
-            blocks.append(sparse.csr_matrix(block))
-        return sparse.block_diag(blocks, format='csr')
+            raise ValueError('The order requires at least two distinct finite wavelengths')
+        # Invalid wavelengths are excluded from fitting, so give their unused basis rows a safe input.
+        basis_wave = np.where(np.isfinite(wave), wave, finite.mean())
+        block = np.asarray(self.basis_function(basis_wave, self.n_modes), dtype=np.float64)
+        if block.shape != (len(wave), self.n_modes) or not np.isfinite(block).all():
+            raise ValueError('Continuum basis returned an invalid matrix')
+        return block
 
 
 @dataclass
@@ -174,7 +161,7 @@ class ContinuumNormalizer:
         max_iter=None,
         verbose=False,
     ):
-        """Fit one observation. True in mask means retain; outputs preserve input order shapes.
+        """Fit one order. True in mask means retain; outputs preserve the 1-D input shape.
 
         Nonpositive/nonfinite flux/errors and wavelengths outside basis coverage are
         excluded. Output predictions are NaN at excluded pixels. RV is a fixed
@@ -191,12 +178,13 @@ class ContinuumNormalizer:
             raise ValueError("lsq_solver must be 'lsmr' or 'exact'")
         if not np.isfinite(rv) or 1 + rv / C_KMS <= 0:
             raise ValueError('Invalid observed-frame radial velocity')
-        # Flatten orders for the solve; pack() restores their original shapes.
-        wave_orders, flux_orders, error_orders = map(_orders, (wavelengths, flux, flux_errors))
-        lengths = [len(order) for order in wave_orders]
-        if [len(order) for order in flux_orders] != lengths or [len(order) for order in error_orders] != lengths:
-            raise ValueError('Wavelengths, flux and errors must have matching order shapes')
-        wave, observed, errors = map(np.concatenate, (wave_orders, flux_orders, error_orders))
+        wave = np.asarray(wavelengths, dtype=np.float64)
+        observed = np.asarray(flux, dtype=np.float64)
+        errors = np.asarray(flux_errors, dtype=np.float64)
+        if any(array.ndim != 1 for array in (wave, observed, errors)):
+            raise ValueError('Wavelengths, flux and errors must be one-dimensional arrays for one order')
+        if len(wave) == 0 or observed.shape != wave.shape or errors.shape != wave.shape:
+            raise ValueError('Wavelengths, flux and errors must have matching nonempty shapes')
 
         # Stellar absorption uses rest wavelengths; tellurics stay in the observer frame.
         rest_wave = wave / (1 + rv / C_KMS)
@@ -205,18 +193,17 @@ class ContinuumNormalizer:
         if self.telluric is not None:
             good &= (wave >= self.telluric.wavelengths[0]) & (wave <= self.telluric.wavelengths[-1])
         if mask is not None:
-            mask_orders = _orders(mask)
-            if [len(order) for order in mask_orders] != lengths:
-                raise ValueError('Mask must match the observed order shapes')
-            flat_mask = np.concatenate(mask_orders)
+            flat_mask = np.asarray(mask)
+            if flat_mask.ndim != 1 or flat_mask.shape != wave.shape:
+                raise ValueError('Mask must be a one-dimensional array matching the observed order')
             if not np.isin(flat_mask, [0, 1]).all():
                 raise ValueError('Mask entries must be boolean')
             good &= flat_mask.astype(bool)
         if not good.any():
             raise ValueError('No usable pixels remain after masking and coverage checks')
 
-        # Evaluate continuum modes on full orders before applying the pixel mask.
-        H = self.response_basis.design_matrix(wavelengths)[good]
+        # Evaluate continuum modes on the full order before applying the pixel mask.
+        H = sparse.csr_matrix(self.response_basis.design_matrix(wave)[good])
         F = self.stellar.evaluate(rest_wave[good]).T
         G = self.telluric.evaluate(wave[good]).T if self.telluric is not None else np.empty((good.sum(), 0))
         ratio = (errors[good] / observed[good])**2
@@ -244,21 +231,21 @@ class ContinuumNormalizer:
         continuum = np.exp(H @ gamma)
 
         def pack(values):
-            full = np.full(len(wave), np.nan)
+            full = np.full(wave.shape, np.nan)
             full[good] = values
-            return _restore(full, wavelengths, wave_orders)
+            return full
 
         return ContinuumFitResult(
             alpha=alpha,
             beta=beta,
-            gamma=gamma.reshape(len(wave_orders), self.response_basis.n_modes),
+            gamma=gamma,
             wavelengths=wavelengths,
             continuum=pack(continuum),
             stellar_flux=pack(stellar_flux),
             telluric_transmission=pack(telluric_transmission),
             model_flux=pack(np.exp(A @ solved.x)),
             rectified_flux=pack(observed[good] / continuum),
-            mask=_restore(good, wavelengths, wave_orders),
+            mask=good,
             solver_result=solved
         )
 
@@ -282,8 +269,8 @@ class ContinuumNormalizer:
 def read_harps_e2ds(path):
     """
     Read an ESO/HARPS e2ds file. Returns (wave, flux, flux_err, rv), where wave, flux and flux_err
-    have shape (n_orders, n_pixels) = (72, 4096) and rv is the star's radial velocity [km/s] in
-    the observer's frame.
+    have shape (n_pixels,) for a single-row file. Files with multiple orders are not yet
+    supported. rv is the star's radial velocity [km/s] in the observer's frame.
 
     UNTESTED against a real file: the header keywords are from memory, so check them first.
     """
@@ -293,15 +280,22 @@ def read_harps_e2ds(path):
         header = hdul[0].header
         flux = np.asarray(hdul[0].data, dtype=np.float64)
 
-    n_orders, n_pixels = flux.shape
+    if flux.ndim == 2:
+        if flux.shape[0] > 1:
+            raise NotImplementedError('Fitting multiple e2ds orders is not implemented')
+        if flux.shape[0] == 0:
+            raise ValueError('The e2ds file contains no spectral orders')
+        flux = flux[0]
+    elif flux.ndim != 1:
+        raise ValueError('Expected a one-dimensional spectrum or a single-row e2ds image')
+
+    n_pixels = len(flux)
     pixel = np.arange(n_pixels)
 
     # Wavelength solution: a cubic polynomial in pixel number per order, with the 4 coefficients
     # of order o in HIERARCH ESO DRS CAL TH COEFF LL{4o} .. LL{4o+3}
-    wave = np.empty_like(flux)
-    for o in range(n_orders):
-        coeffs = [header[f"ESO DRS CAL TH COEFF LL{4 * o + k}"] for k in range(4)]
-        wave[o] = np.polynomial.polynomial.polyval(pixel, coeffs)
+    coeffs = [header[f"ESO DRS CAL TH COEFF LL{k}"] for k in range(4)]
+    wave = np.polynomial.polynomial.polyval(pixel, coeffs)
 
     # e2ds has no error array; assume photon noise plus read noise, with flux in electrons
     read_noise = header.get("ESO DRS CCD SIGDET", 0.0)
@@ -316,8 +310,8 @@ def read_harps_s1d(path, wave_min, wave_max, barycentric=False):
     """
     Read an ESO/HARPS s1d file (the pipeline's merged 1D spectrum on a uniform wavelength grid),
     keeping only wave_min <= wavelength <= wave_max [Angstrom]. Returns (wave, flux, flux_err, rv)
-    with wave, flux and flux_err of shape (1, n_pixels), i.e. the whole range is treated as a
-    single "order". rv is the star's radial velocity [km/s] in the observer's frame.
+    with one-dimensional wave, flux and flux_err arrays. rv is the star's radial velocity [km/s]
+    in the observer's frame.
 
     UNTESTED against a real file: the header keywords are from memory, so check them first.
     I'm also unsure whether the s1d wavelength grid is in the barycentric frame. If it is, pass
@@ -349,4 +343,4 @@ def read_harps_s1d(path, wave_min, wave_max, barycentric=False):
         wave = wave * (1 - berv / C_KMS)
 
     keep = (wave >= wave_min) & (wave <= wave_max)
-    return wave[keep][None], flux[keep][None], flux_err[keep][None], rv
+    return wave[keep], flux[keep], flux_err[keep], rv
