@@ -45,28 +45,31 @@ def trajectory(trace, destination):
     base = trace[trace['mode'] == 'base']
     if base.empty:
         base = trace[trace['mode'] == 'pilot']
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.7), sharex=True, sharey=True, layout='constrained')
-    for ax, fmt in zip(axes, FORMATS):
-        subset = base[base['format'] == fmt]
-        for _, run in subset.groupby('task'):
-            stop = STOPS.index(run.stop.iloc[0])
-            highlight = (run.k.iloc[0], run.batch_size.iloc[0]) == (16, 256)
-            ax.plot(run.optimizer_seconds, run.relative_error, marker='.', color=COLORS[stop],
-                    alpha=0.98 if highlight or len(subset.task.unique()) <= 4 else 0.22,
-                    linewidth=1.8 if highlight else 0.9)
-        for stop, label, color in zip(STOPS, LABELS, COLORS):
-            if stop in subset.stop.values:
-                ax.plot([], [], color=color, label=label)
-        if not trace[trace['mode'] == 'cd'].empty:
-            cd = trace[trace['mode'] == 'cd']
-            ax.scatter(cd.optimizer_seconds, cd.relative_error, marker='D', color='black',
-                       label='CD reference', zorder=5)
-        if len(subset) or len(ax.collections):
-            ax.legend(fontsize=8)
-        ax.set(title=f'{fmt.capitalize()} · {subset.task.nunique()} runs',
-               xlabel='Optimizer wall time (s)', xscale='log')
-        ax.grid(alpha=0.2)
-    axes[0].set_ylabel('Relative validation optical-depth error')
+    styles = dict(zip(BATCHES, ('-', '--', ':')))
+    fig, axes = plt.subplots(2, 3, figsize=(12, 7), sharex=True, sharey=True, layout='constrained')
+    for i, fmt in enumerate(FORMATS):
+        for j, k in enumerate(KS):
+            ax = axes[i, j]
+            subset = base[(base['format'] == fmt) & (base.k == k)]
+            for _, run in subset.groupby('task'):
+                stop = STOPS.index(run.stop.iloc[0])
+                ax.plot(run.optimizer_seconds, run.relative_error, marker='.', color=COLORS[stop],
+                        linestyle=styles[run.batch_size.iloc[0]], alpha=0.8, linewidth=1.2)
+            if fmt == 'dense' and k == 16:
+                cd = trace[trace['mode'] == 'cd']
+                if len(cd):
+                    ax.scatter(cd.optimizer_seconds, cd.relative_error, marker='D', color='black',
+                               label='CD reference', zorder=5)
+                    ax.legend(fontsize=8)
+            ax.set(title=f'{fmt.capitalize()} · K={k} · {subset.task.nunique()} runs', xscale='log')
+            ax.grid(alpha=0.2)
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], color=c, label=l) for l, c in zip(LABELS, COLORS)]
+    handles += [Line2D([], [], color='0.25', linestyle=s, label=f'Batch {b}')
+                for b, s in styles.items()]
+    fig.legend(handles=handles, loc='outside lower center', ncols=7, fontsize=8)
+    fig.supxlabel('Optimizer wall time (s)')
+    fig.supylabel('Relative validation optical-depth error')
     fig.suptitle('BOSZ held-out reconstruction · 3800–4200 Å')
     fig.savefig(destination / 'trajectory.png', dpi=170)
     plt.close(fig)
