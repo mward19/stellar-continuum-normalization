@@ -18,6 +18,7 @@ dependencies = [
     "scipy>=1.18.1",
     "tqdm>=4.70.1",
     "threadpoolctl>=3.6.0",
+    "uncompresspy>=0.4.1",
 ]
 
 [tool.setuptools]

@@ -171,7 +171,8 @@ class ContinuumNormalizer:
         mask=None,
         tol=1e-10,
         lsq_solver='lsmr',
-        max_iter=None
+        max_iter=None,
+        verbose=False,
     ):
         """Fit one observation. True in mask means retain; outputs preserve input order shapes.
 
@@ -234,7 +235,8 @@ class ContinuumNormalizer:
             method='trf',
             lsq_solver=lsq_solver,
             tol=tol,
-            max_iter=max_iter
+            max_iter=max_iter,
+            verbose=0 if not verbose else 2
         )
         alpha, beta, gamma = solved.x[:K], solved.x[K:K + L], solved.x[K + L:]
         stellar_flux = np.exp(-F @ alpha)

@@ -13,7 +13,6 @@
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
-export NMF_THREADS=${NMF_THREADS:-16}
 export PYTHONUNBUFFERED=1
 
-uv run ./runs/nmf_harps.py "$@"
+uv run ./runs/fit_stellar_harps.py "$@"

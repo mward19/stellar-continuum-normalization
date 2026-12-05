@@ -10,6 +10,14 @@ from src.nmf_cache import CacheMiss
 from src.preparation import prepare_bosz
 from harps import (
     BASIS_CACHE,
+    DEFAULT_SOLVER,
+    MATRIX_FORMAT,
+    ROW_STRIDE,
+    NMF_THREADS as DEFAULT_NMF_THREADS,
+    NMF_TOL,
+    NMF_MAX_ITER,
+    MINIBATCH_MAX_EPOCHS,
+    SPARSE_TOL,
     load_harps_training_data,
     prepared_matrix_params,
 )
@@ -19,19 +27,19 @@ parser = argparse.ArgumentParser(description="Fit the HARPS stellar NMF basis")
 parser.add_argument(
     "--solver",
     choices=("cd", "minibatch"),
-    default="cd",
+    default=DEFAULT_SOLVER,
     help="NMF solver: full coordinate descent or mini-batch (default: cd)",
 )
 parser.add_argument(
     "--matrix-format",
     choices=("dense", "sparse"),
-    default="dense",
+    default=MATRIX_FORMAT,
     help="Prepared matrix representation (default: dense float32)"
 )
 parser.add_argument(
     "--row-stride",
     type=int,
-    default=1,
+    default=ROW_STRIDE,
     help="Keep every n-th MARCS grid spectrum; must match preprocessing (default: 1)",
 )
 parser.add_argument(
@@ -102,7 +110,7 @@ prepared = PreparedSpectra(
     preprocessing=params['preprocessing'],
     source_manifest=params['source_manifest'],
 )
-nmf_threads = int(os.environ.get("NMF_THREADS", "16"))
+nmf_threads = int(os.environ.get("NMF_THREADS", str(DEFAULT_NMF_THREADS)))
 print(
     f"Fitting {len(selection):,} spectra (row stride {args.row_stride}) "
     f"from {matrix_cache.directory} "
@@ -112,9 +120,16 @@ print(
 )
 with threadpool_limits(limits=nmf_threads):
     print('[HARPS NMF] Entering NMF fit', flush=True)
-    tol = 1e-4 if args.solver == 'cd' else 1e-8
-    fit_options = dict(solver=args.solver, cache=args.basis_cache, tol=1e-4, sparse_tol=0.0, verbose=1)
-    fit_options['max_iter' if args.solver == 'cd' else 'max_epochs'] = 10_000 if args.solver == 'cd' else 1000
+    fit_options = dict(
+        solver=args.solver,
+        cache=args.basis_cache,
+        tol=NMF_TOL,
+        sparse_tol=SPARSE_TOL,
+        verbose=1,
+    )
+    fit_options['max_iter' if args.solver == 'cd' else 'max_epochs'] = (
+        NMF_MAX_ITER if args.solver == 'cd' else MINIBATCH_MAX_EPOCHS
+    )
     stellar.fit(prepared, **fit_options)
 print('[HARPS NMF] NMF fit returned', flush=True)
 with open('/proc/self/status') as status_file:

@@ -1,22 +1,20 @@
 """Prepare and cache the HARPS stellar training matrix."""
 import argparse
-import os
-
 from src.preparation import prepare_bosz
-from harps import load_harps_training_data
+from harps import MATRIX_FORMAT, ROW_STRIDE, load_harps_training_data
 
 
 parser = argparse.ArgumentParser(description="Preprocess the HARPS stellar training matrix")
 parser.add_argument(
     "--matrix-format",
     choices=("dense", "sparse"),
-    default="dense",
+    default=MATRIX_FORMAT,
     help="Training matrix representation (default: dense float32)"
 )
 parser.add_argument(
     "--row-stride",
     type=int,
-    default=1,
+    default=ROW_STRIDE,
     help="Keep every n-th MARCS grid spectrum (default: 1, use all selected spectra)",
 )
 parser.add_argument(

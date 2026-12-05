@@ -2,7 +2,8 @@
 set -euo pipefail
 
 base_url="https://archive.stsci.edu/hlsps/bosz/bosz2024/download_scripts"
-script_dir="./scripts"
+script_dir="${BOSZ_DOWNLOAD_SCRIPTS_DIR:-./scripts}"
+mkdir -p "$script_dir"
 
 broadening=(rorig)
 metallicity=(

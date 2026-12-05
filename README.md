@@ -17,6 +17,49 @@ This installs the library in editable mode in `.venv`. Use that Python environme
 scripts and notebook kernels; imports work from any directory, and source edits are
 available immediately.
 
+## HARPS workflow quick start
+
+The workflow scripts and Slurm files live in [`runs/`](runs/). Data and caches default to
+`~/nobackup/autodelete/stellar-continuum-normalization/{data,cache}`. Override those roots
+with these environment variables:
+
+```bash
+export STELLAR_DATA_DIR="/path/with/room/for/data"
+export STELLAR_CACHE_DIR="/path/with/room/for/caches"
+```
+For Matthew, that is:
+```bash
+export STELLAR_DATA_DIR="$HOME/nobackup/autodelete/stellar-continuum-normalization/data"
+export STELLAR_CACHE_DIR="$HOME/nobackup/autodelete/stellar-continuum-normalization/cache"
+```
+
+
+Download BOSZ with:
+
+```bash
+runs/download_bosz.sh
+```
+
+This downloads the official BOSZ bulk scripts and runs them into
+`$STELLAR_DATA_DIR/bosz/raw`. The full grid is very large; check available storage first.
+Put an HARPS e2ds FITS exposure in a convenient location, such as
+`$STELLAR_DATA_DIR/harps/`, then prepare and train the stellar and telluric bases as described
+below. For an interactive example, open
+[`sandbox/normalize_harps.ipynb`](sandbox/normalize_harps.ipynb).
+
+Once saved F and G basis files are available, normalize an exposure with:
+
+```bash
+uv run runs/normalize_harps.py "$STELLAR_DATA_DIR/harps/exposure.fits" \
+  --stellar-basis "${STELLAR_CACHE_DIR:-$HOME/nobackup/autodelete/stellar-continuum-normalization/cache}/stellar/nmf_F_full_<job-id>.npy" \
+  --telluric-basis "${STELLAR_CACHE_DIR:-$HOME/nobackup/autodelete/stellar-continuum-normalization/cache}/telluric/nmf_G_<job-id>.npy"
+```
+
+The normalized arrays are saved as `outputs/harps/<exposure>_normalized.npz` by default.
+Pass `--output` to select another path. The telluric basis argument is optional. The HARPS
+FITS reader is experimental, so confirm its wavelength and radial-velocity assumptions for
+your instrument product before relying on the result.
+
 The examples below use ordinary, persistent `cache/` folders. Replace the example data and
 model filenames with your own. If you need to train a model first, start with
 [Train a stellar basis](#train-a-stellar-basis).
@@ -137,7 +180,10 @@ NMF numerical libraries use their own thread settings.
 
 ### Full HARPS training jobs
 
-The production HARPS configuration is in [runs/harps.py](runs/harps.py). It selects all
+The production HARPS configuration is in [runs/harps.py](runs/harps.py). Edit that file to
+change wavelength coverage, BOSZ atmosphere/temperature filters, component count, iteration
+limits, tolerances, and default thread count. `STELLAR_DATA_DIR` and `STELLAR_CACHE_DIR`
+override the data and cache roots without editing code. The default selection includes all
 396,108 BOSZ MARCS spectra with `mp` or `ms` atmospheres and `Teff <= 8000 K` (row stride 1).
 The BOSZ grid is normalized by its theoretical continuum and convolved from `R_in=300000` to
 `R_out=115000`. It covers 3000–7000 Å on a logarithmic grid with three samples per resolution
@@ -152,6 +198,9 @@ mkdir -p logs
 sbatch runs/preprocess_harps.sh
 sbatch runs/nmf_harps.sh
 ```
+
+The stellar fitting entry point is [runs/fit_stellar_harps.py](runs/fit_stellar_harps.py).
+`runs/nmf_harps.sh` remains its Slurm submission wrapper.
 
 Both jobs request the `m12` partition and 512G of RAM. Preprocessing uses 128 CPUs and has a
 48-hour limit; it caches the processed spectra and builds the dense float32 optical-depth
@@ -185,11 +234,9 @@ debug matrix nor a compatible full matrix exists, prepare the debug subset first
 
 At full selection, the prepared matrix is about **431 GiB** before overhead. The processed
 spectra cache is also about **431 GiB**, so allow roughly **862 GiB** across the two cache
-locations, plus temporary and raw data. The processed flux cache is stored at
-`/home/mward19/nobackup/autodelete/bosz-spectra/processed-harps/cache-high-res`; the prepared
-matrix and fitted basis are stored in the repository under
-`cache-high-res/harps_prepared` and `cache-high-res/stellar`, respectively. The paths are
-defined in `runs/harps.py`.
+locations, plus temporary and raw data. The roots are controlled by `STELLAR_DATA_DIR` and
+`STELLAR_CACHE_DIR`; defaults are the persistent project `data/` and `cache/` directories
+under `~/nobackup/autodelete/stellar-continuum-normalization`.
 
 For coordinate-descent NMF, reconstruction diagnostics reuse the weights learned during
 training (`residual_weight_source="training_fit"`). They do not launch another iterative
@@ -208,6 +255,27 @@ The filename above is an example. Slurm runs use their job ID; local runs use a 
 hash. Use the actual path printed by your training run.
 
 ### Train a telluric basis
+
+The telluric training entry point is [runs/fit_telluric.py](runs/fit_telluric.py), with a
+Slurm wrapper at `runs/fit_telluric.sh`. The default run uses the full 3000–7000 Å telluric
+grid, four PCA reconstructions and four NMF components. Its prepared matrix is about 5.5 GiB
+at the default wavelength sampling; the Slurm job requests 8 CPUs, 32 GiB of memory, and
+24 hours.
+
+Download the PCA grid and submit the job from the repository root:
+
+```bash
+TELLURIC_DIR="${STELLAR_DATA_DIR:-$HOME/nobackup/autodelete/stellar-continuum-normalization/data}/telluric" bash scripts/download_telluric.sh
+mkdir -p logs
+sbatch runs/fit_telluric.sh
+```
+
+The fitted G basis is saved under
+`${STELLAR_CACHE_DIR:-$HOME/nobackup/autodelete/stellar-continuum-normalization/cache}/telluric`. Adjust the
+wavelength range, PCA count, component count, solver, or iteration settings in
+`runs/harps.py`, or override them with command-line options. To fit only a prefix of the rows,
+submit `sbatch runs/fit_telluric.sh --max-spectra 100`; the loader still builds or reuses the
+full processed telluric cache before limiting the NMF fit.
 
 Construct a telluric loader for the wavelength range you want to model, then fit and save it:
 
@@ -355,6 +423,8 @@ it does not resume optimizer state.
   across temperature, gravity, and metallicity strata. It compares sampling, thresholding,
   initialization, and continuum recovery. Set its data paths before running.
 - [sandbox/nmf_basis_vectors.ipynb](sandbox/nmf_basis_vectors.ipynb) loads existing basis files and plots them.
+- [sandbox/normalize_harps.ipynb](sandbox/normalize_harps.ipynb) loads saved F/G bases, fits one HARPS exposure,
+  plots the result, and saves the normalized arrays.
 - [construct_big_nmf.py](construct_big_nmf.py) loads compatible fits or trains on a cache miss.
   Review its paths, selection, sampling, and memory requirements before using it.
 
@@ -364,11 +434,12 @@ Open notebooks with:
 uv run --with jupyterlab --with ipykernel jupyter lab sandbox/
 ```
 
-For a training job, edit the script's configuration and submit:
+For a training job, submit the configured Slurm scripts:
 
 ```bash
 mkdir -p logs
-sbatch compute_F.sh
+sbatch runs/preprocess_harps.sh
+sbatch runs/nmf_harps.sh
 ```
 
 `construct_big_nmf.py` still uses `D=3000` across 3000–7000 Å, which undersamples HARPS
@@ -377,10 +448,9 @@ The provisional `R_in=300000` assumption also needs checking against native BOSZ
 The saved subset results still show substantial continuum errors for cool stars.
 
 BOSZ data are available from [STScI](https://archive.stsci.edu/hlsp/bosz), and HARPS exposures
-from [ESO](https://archive.eso.org) or [DACE](https://dace.unige.ch).
-For bulk BOSZ downloads, run `scripts/get_scripts_bosz.sh` and `scripts/download_all_bosz.py`
-from a separate data directory containing an empty `scripts/` subdirectory. The helpers use
-`./scripts` and `./data` relative to that directory.
+from [ESO](https://archive.eso.org) or [DACE](https://dace.unige.ch). The convenience
+downloader is `runs/download_bosz.sh`; its Python helper only runs files matching the official
+BOSZ bulk-script filename pattern and ignores other files in the scripts directory.
 For the telluric PCA file:
 
 ```bash

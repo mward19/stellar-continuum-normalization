@@ -9,6 +9,9 @@ reports/bosz_subset_validation/
 
 # Persistent model and processed-data folders used by the README examples.
 /cache/
+/data/
+/cache-high-res/
+/outputs/
 
 .pytest_cache/
 
