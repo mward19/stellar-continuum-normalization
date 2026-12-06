@@ -141,8 +141,12 @@ def pick_repeats(base, root):
     picks = list(dict.fromkeys([int(fast.task.iloc[0]), int(best.task.iloc[0])]))
     for k in KS:
         for fmt in FORMATS:
-            candidate = best[(best.k == k) & (best['format'] == fmt) & ~best.task.isin(picks)]
-            picks.append(int(candidate.task.iloc[0]))
+            matching = best[(best.k == k) & (best['format'] == fmt)]
+            candidates = matching[~matching.task.isin(picks)]
+            near_best = candidates[candidates.relative_error <= 1.01 * matching.relative_error.min()]
+            if len(near_best):
+                candidates = near_best.sort_values(['optimizer_seconds', 'relative_error', 'task'])
+            picks.append(int(candidates.task.iloc[0]))
     for task in fast.task:
         if len(picks) == 8:
             break
@@ -270,6 +274,11 @@ def write_report(endpoints, trace, spectra, root, destination):
         seed_stats = seed_stats[seed_stats['count'] > 1]
         spread = seed_stats['max'] - seed_stats['min']
         lines.extend(['', '## Seed variation', '',
+                      'The repeats include the fastest and lowest-error base endpoints. '
+                      'For each rank and format, the selection also favors the fastest '
+                      'unused setting within 1% of that group’s best error. If no unused '
+                      'setting meets that rule, it selects the best remaining error.',
+                      '',
                       f'Across {len(spread)} settings with multiple seeds, the median '
                       f'maximum minus minimum relative error was {spread.median():.5f}.'])
     if len(extensions):
