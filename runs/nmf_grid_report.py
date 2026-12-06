@@ -271,9 +271,12 @@ def write_report(endpoints, trace, spectra, root, destination):
     if len(repeats):
         joined = pd.concat([base, repeats])
         matches = ['k', 'batch_size', 'format', 'stop']
-        seed_stats = joined.groupby(matches).relative_error.agg(['count', 'min', 'max'])
-        seed_stats = seed_stats[seed_stats['count'] > 1]
-        spread = seed_stats['max'] - seed_stats['min']
+        seed_stats = joined.groupby(matches).agg(
+            seeds=('seed', 'nunique'), min_error=('relative_error', 'min'),
+            max_error=('relative_error', 'max'), min_time=('optimizer_seconds', 'min'),
+            max_time=('optimizer_seconds', 'max'))
+        seed_stats = seed_stats[seed_stats.seeds > 1]
+        spread = seed_stats.max_error - seed_stats.min_error
         lines.extend(['', '## Seed variation', '',
                       'The repeats include the fastest base endpoint and the fastest '
                       'endpoint within 0.0001 of the lowest base error. '
@@ -282,7 +285,13 @@ def write_report(endpoints, trace, spectra, root, destination):
                       'setting meets that rule, it selects the best remaining error.',
                       '',
                       f'Across {len(spread)} settings with multiple seeds, the median '
-                      f'maximum minus minimum relative error was {spread.median():.5f}.'])
+                      f'maximum minus minimum relative error was {spread.median():.5f}.',
+                      '', '| K | Batch | Format | Stop | Seeds | Relative error range | Time range (s) |',
+                      '|---:|---:|---|---|---:|---:|---:|'])
+        for row in seed_stats.reset_index().itertuples(index=False):
+            lines.append(f'| {row.k} | {row.batch_size} | {row.format} | {row.stop} | '
+                         f'{row.seeds} | {row.min_error:.5f}–{row.max_error:.5f} | '
+                         f'{row.min_time:.1f}–{row.max_time:.1f} |')
     if len(extensions):
         best_extension = extensions.loc[extensions.relative_error.idxmin()]
         lines.extend(['', '## Rank follow-up', '',
