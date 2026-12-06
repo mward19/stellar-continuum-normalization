@@ -168,6 +168,21 @@ def write_report(endpoints, trace, spectra, root, destination):
         '',
         f'Grid coverage is **{len(base)}/72** base runs and **{len(repeats)}/24** seed repeats.',
         '',
+    ]
+    mini = endpoints[endpoints['mode'].isin(('base', 'repeat', 'extension'))]
+    if len(cd) and len(mini):
+        reference = cd.iloc[0]
+        best_mini = mini.loc[mini.relative_error.idxmin()]
+        lines.extend([
+            f'**CD reference.** At K={reference.k}, CD reached relative validation error '
+            f'{reference.relative_error:.5f} in {reference.optimizer_seconds:.1f} s. '
+            f'The lowest completed mini-batch endpoint was {best_mini.relative_error:.5f} '
+            f'in {best_mini.optimizer_seconds:.1f} s at K={best_mini.k}, batch size '
+            f'{best_mini.batch_size}, {best_mini["format"]} format and stop {best_mini.stop} '
+            f'(seed {best_mini.seed}).',
+            '',
+        ])
+    lines.extend([
         '## Method',
         '',
         f'The training matrix contains {meta["shape"][0]:,} spectra and '
@@ -198,7 +213,7 @@ def write_report(endpoints, trace, spectra, root, destination):
         '',
         '## Pilot and CD reference',
         '',
-    ]
+    ])
     for row in pilots.itertuples():
         lines.append(f'- The {row.format} pilot ran {row.epoch:.0f} epochs in '
                      f'{row.optimizer_seconds:.1f} s with relative error {row.relative_error:.5f}.')
