@@ -127,7 +127,7 @@ def pick_repeats(base, root):
     write_json(root / 'repeat_selection.json', picks)
 
 
-def write_report(endpoints, spectra, root, destination):
+def write_report(endpoints, trace, spectra, root, destination):
     meta = json.loads((root / 'prepared.json').read_text())
     base = endpoints[endpoints['mode'] == 'base']
     repeats = endpoints[endpoints['mode'] == 'repeat']
@@ -208,6 +208,21 @@ def write_report(endpoints, spectra, root, destination):
                           f'mini-batch settings finished sooner than the CD reference, '
                           f'{len(lower)}/{len(comparable)} matched or improved its relative '
                           f'validation error, and {len(dominates)}/{len(comparable)} did both.'])
+            lines.extend(['', '## Rank and wall time', '',
+                          f'The time budget in this table is the observed CD fit time '
+                          f'of {reference.optimizer_seconds:.1f} s. The within-budget '
+                          'column uses the best recorded mini-batch checkpoint available '
+                          'by that time, including checkpoints from runs that continued '
+                          'past the budget.',
+                          '', '| Components | Completed runs | Best exit error | Best error within budget |',
+                          '|---:|---:|---:|---:|'])
+            for k in KS:
+                matching = base[base.k == k]
+                eligible = trace[(trace['mode'] == 'base') & (trace.k == k)
+                                 & (trace.optimizer_seconds <= reference.optimizer_seconds)]
+                at_exit = f'{matching.relative_error.min():.5f}' if len(matching) else '—'
+                within = f'{eligible.relative_error.min():.5f}' if len(eligible) else '—'
+                lines.append(f'| {k} | {len(matching)} | {at_exit} | {within} |')
         best = base.loc[base.relative_error.idxmin()]
         held_out = spectra[(spectra['mode'] == 'base') & (spectra.task == best.task)
                            & (spectra.snapshot == best.snapshot)].copy()
@@ -256,7 +271,7 @@ def main():
     if len(base):
         heatmaps(base, 'relative_error', 'Relative validation error', args.destination)
         heatmaps(base, 'optimizer_seconds', 'Optimizer wall time (s)', args.destination, log=True)
-    write_report(endpoints, spectra, args.root, args.destination)
+    write_report(endpoints, trace, spectra, args.root, args.destination)
     if args.pick_repeats:
         pick_repeats(base, args.root)
 
