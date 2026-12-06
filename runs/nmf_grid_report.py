@@ -273,12 +273,17 @@ def write_report(endpoints, trace, spectra, root, destination):
                       f'Across {len(spread)} settings with multiple seeds, the median '
                       f'maximum minus minimum relative error was {spread.median():.5f}.'])
     if len(extensions):
+        best_extension = extensions.loc[extensions.relative_error.idxmin()]
         lines.extend(['', '## Rank follow-up', '',
                       f'{len(extensions)}/{len(EXTENSION)} settings at K=48 and K=64 '
                       'have finished. In the first 11 matched comparisons at the boundary '
                       'of the base grid, K=32 improved on K=16 both at exit and at the best '
                       'checkpoint within the CD time budget. The follow-up uses dense '
                       'matrices, three batch sizes, and tolerances 0.01 and 0.001.',
+                      '', f'The lowest follow-up error was {best_extension.relative_error:.5f} '
+                      f'with K={best_extension.k}, batch size {best_extension.batch_size}, and '
+                      f'tolerance {best_extension.stop}. It took {best_extension.optimizer_seconds:.1f} s '
+                      f'and its flux RMSE was {best_extension.flux_rmse:.5f}.',
                       '', '| Components | Completed runs | Best exit error | Best error within CD time |',
                       '|---:|---:|---:|---:|'])
         for k in (48, 64):
