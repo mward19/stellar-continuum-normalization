@@ -138,7 +138,8 @@ def pick_repeats(base, root):
         raise SystemExit(f'Replicate selection requires {len(BASE)} base results, found {len(base)}')
     fast = base.sort_values(['optimizer_seconds', 'relative_error', 'task'])
     best = base.sort_values(['relative_error', 'optimizer_seconds', 'task'])
-    picks = list(dict.fromkeys([int(fast.task.iloc[0]), int(best.task.iloc[0])]))
+    tied_best = fast[fast.relative_error <= best.relative_error.iloc[0] + 0.0001]
+    picks = list(dict.fromkeys([int(fast.task.iloc[0]), int(tied_best.task.iloc[0])]))
     for k in KS:
         for fmt in FORMATS:
             matching = best[(best.k == k) & (best['format'] == fmt)]
@@ -274,7 +275,8 @@ def write_report(endpoints, trace, spectra, root, destination):
         seed_stats = seed_stats[seed_stats['count'] > 1]
         spread = seed_stats['max'] - seed_stats['min']
         lines.extend(['', '## Seed variation', '',
-                      'The repeats include the fastest and lowest-error base endpoints. '
+                      'The repeats include the fastest base endpoint and the fastest '
+                      'endpoint within 0.0001 of the lowest base error. '
                       'For each rank and format, the selection also favors the fastest '
                       'unused setting within 1% of that group’s best error. If no unused '
                       'setting meets that rule, it selects the best remaining error.',
