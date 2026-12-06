@@ -26,6 +26,7 @@ BATCHES = (64, 256, 1024)
 FORMATS = ('dense', 'sparse')
 STOPS = ('fixed', '0.01', '0.001', '0.0001')
 BASE = list(itertools.product(KS, BATCHES, FORMATS, STOPS))
+EXTENSION = list(itertools.product((48, 64), BATCHES, ('dense',), ('0.01', '0.001')))
 CHECKPOINTS = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
 
 
@@ -140,6 +141,8 @@ def fit(args):
         config, seed = (16, 0, 'dense', 'cd'), 0
     elif args.mode == 'base':
         config, seed = BASE[args.task], 0
+    elif args.mode == 'extension':
+        config, seed = EXTENSION[args.task], 0
     else:
         selected = json.loads((args.out / 'repeat_selection.json').read_text())
         config, seed = BASE[selected[args.task // 3]], 1 + args.task % 3
@@ -222,7 +225,7 @@ def fit(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=('prepare', 'pilot', 'base', 'repeat', 'cd'))
+    p.add_argument('mode', choices=('prepare', 'pilot', 'base', 'repeat', 'cd', 'extension'))
     p.add_argument('out', type=Path)
     p.add_argument('--source', type=Path)
     p.add_argument('--index', type=Path)

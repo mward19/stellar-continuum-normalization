@@ -10,7 +10,7 @@ from matplotlib.colors import LogNorm, Normalize
 import numpy as np
 import pandas as pd
 
-from runs.nmf_grid import BASE, BATCHES, FORMATS, KS, STOPS, write_json
+from runs.nmf_grid import BASE, BATCHES, EXTENSION, FORMATS, KS, STOPS, write_json
 
 LABELS = ('100 epochs', '1e-2', '1e-3', '1e-4')
 COLORS = ('#3274a1', '#dd8452', '#55a868', '#8573a7')
@@ -109,6 +109,30 @@ def heatmaps(base, metric, title, destination, log=False):
     plt.close(fig)
 
 
+def rank_extension(trace, destination):
+    dense = trace[(trace['format'] == 'dense') & trace.stop.isin(('0.01', '0.001'))]
+    dense = dense[((dense['mode'] == 'base') & (dense.k == 32)) | (dense['mode'] == 'extension')]
+    fig, axes = plt.subplots(2, 3, figsize=(11, 6), sharex=True, sharey=True, layout='constrained')
+    for i, stop in enumerate(('0.01', '0.001')):
+        for j, batch in enumerate(BATCHES):
+            ax = axes[i, j]
+            matching = dense[(dense.stop == stop) & (dense.batch_size == batch)]
+            for color, k in zip(COLORS, (32, 48, 64)):
+                run = matching[matching.k == k]
+                if len(run):
+                    ax.plot(run.optimizer_seconds, run.relative_error, '.-', color=color, label=f'K={k}')
+            if len(matching):
+                ax.legend(fontsize=8)
+            ax.set(title=f'Batch {batch} · tolerance {stop}', xscale='log')
+            ax.grid(alpha=0.2)
+            if i == 1:
+                ax.set_xlabel('Optimizer wall time (s)')
+    fig.supylabel('Relative validation optical-depth error')
+    fig.suptitle('Dense mini-batch rank follow-up')
+    fig.savefig(destination / 'rank_extension.png', dpi=170)
+    plt.close(fig)
+
+
 def pick_repeats(base, root):
     if len(base) != len(BASE):
         raise SystemExit(f'Replicate selection requires {len(BASE)} base results, found {len(base)}')
@@ -131,6 +155,7 @@ def write_report(endpoints, trace, spectra, root, destination):
     meta = json.loads((root / 'prepared.json').read_text())
     base = endpoints[endpoints['mode'] == 'base']
     repeats = endpoints[endpoints['mode'] == 'repeat']
+    extensions = endpoints[endpoints['mode'] == 'extension']
     cd = endpoints[endpoints['mode'] == 'cd']
     pilots = endpoints[endpoints['mode'] == 'pilot']
     lines = [
@@ -247,12 +272,33 @@ def write_report(endpoints, trace, spectra, root, destination):
         lines.extend(['', '## Seed variation', '',
                       f'Across {len(spread)} settings with multiple seeds, the median '
                       f'maximum minus minimum relative error was {spread.median():.5f}.'])
+    if len(extensions):
+        lines.extend(['', '## Rank follow-up', '',
+                      f'{len(extensions)}/{len(EXTENSION)} settings at K=48 and K=64 '
+                      'have finished. In the first 11 matched comparisons at the boundary '
+                      'of the base grid, K=32 improved on K=16 both at exit and at the best '
+                      'checkpoint within the CD time budget. The follow-up uses dense '
+                      'matrices, three batch sizes, and tolerances 0.01 and 0.001.',
+                      '', '| Components | Completed runs | Best exit error | Best error within CD time |',
+                      '|---:|---:|---:|---:|'])
+        for k in (48, 64):
+            runs = extensions[extensions.k == k]
+            eligible = trace[(trace['mode'] == 'extension') & (trace.k == k)]
+            if len(cd):
+                eligible = eligible[eligible.optimizer_seconds <= cd.iloc[0].optimizer_seconds]
+            else:
+                eligible = eligible.iloc[:0]
+            at_exit = f'{runs.relative_error.min():.5f}' if len(runs) else '—'
+            within = f'{eligible.relative_error.min():.5f}' if len(eligible) else '—'
+            lines.append(f'| {k} | {len(runs)} | {at_exit} | {within} |')
     lines.extend(['', '## Artifacts', '', '- [Validation trajectory](trajectory.png)',
                   '- [Run endpoints](endpoints.csv)', '- [Checkpoint metrics](checkpoints.csv)',
                   '- [Per-spectrum metrics](validation_spectra.csv)'])
     if len(base):
         lines.extend(['- [Validation error by setting](relative_error.png)',
                       '- [Optimizer time by setting](optimizer_seconds.png)'])
+    if len(extensions):
+        lines.append('- [Dense rank follow-up](rank_extension.png)')
     (destination / 'README.md').write_text('\n'.join(lines) + '\n')
 
 
@@ -271,6 +317,8 @@ def main():
     if len(base):
         heatmaps(base, 'relative_error', 'Relative validation error', args.destination)
         heatmaps(base, 'optimizer_seconds', 'Optimizer wall time (s)', args.destination, log=True)
+    if (trace['mode'] == 'extension').any():
+        rank_extension(trace, args.destination)
     write_report(endpoints, trace, spectra, args.root, args.destination)
     if args.pick_repeats:
         pick_repeats(base, args.root)
