@@ -277,7 +277,7 @@ def write_report(endpoints, trace, spectra, root, destination):
             count=('source_row', 'size'), squared_error=('tau_squared', 'sum'),
             squared_target=('target_squared', 'sum'))
         lines.extend(['', '## Held-out reconstruction by temperature', '',
-                      'These are the endpoint scores for the completed setting with the lowest '
+                      'These are the endpoint scores for the base grid setting with the lowest '
                       'overall relative validation error.',
                       '', '| Temperature (K) | Spectra | Relative error |', '|---|---:|---:|'])
         for interval, group in by_temp.iterrows():
