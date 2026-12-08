@@ -4,13 +4,13 @@ Training and artifact persistence live in nmf.py and nmf_cache.py. Public classe
 are re-exported here so callers can import the complete API from src.model.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import warnings
 
 import numpy as np
 from scipy import sparse
-from scipy.optimize import lsq_linear
 
+from src.least_squares import DirectLeastSquares, LeastSquaresMethod
 from src.nmf import SpectralNMF, TelluricNMF
 from src.nmf_cache import NMFCache, CacheMiss, CacheValidationError
 
@@ -84,6 +84,7 @@ class ContinuumFitResult:
     rectified_flux: object
     mask: object
     solver_result: object
+    least_squares_info: dict = field(default_factory=dict)
 
     @property
     def success(self):
@@ -158,6 +159,7 @@ class ContinuumNormalizer:
         mask=None,
         tol=1e-10,
         lsq_solver='lsmr',
+        least_squares=None,
         max_iter=None,
         verbose=False,
     ):
@@ -166,8 +168,8 @@ class ContinuumNormalizer:
         Nonpositive/nonfinite flux/errors and wavelengths outside basis coverage are
         excluded. Output predictions are NaN at excluded pixels. RV is a fixed
         observed-frame stellar velocity in km/s; tellurics remain in the observer frame.
-        Use lsq_solver="exact" for a dense solve on modest subsets; the default
-        iterative solver keeps large observation design matrices sparse.
+        ``least_squares`` is a method object such as ``SketchAndSolve(...)``;
+        ``lsq_solver`` selects SciPy's inner LSMR or exact backend.
         """
         if flux is None and hasattr(self, '_legacy_observation'):
             flux = wavelengths
@@ -176,6 +178,10 @@ class ContinuumNormalizer:
             raise ValueError('Provide wavelengths, flux, and flux_errors for this observation')
         if lsq_solver not in ('lsmr', 'exact'):
             raise ValueError("lsq_solver must be 'lsmr' or 'exact'")
+        if least_squares is None:
+            least_squares = DirectLeastSquares()
+        if not isinstance(least_squares, LeastSquaresMethod):
+            raise TypeError('least_squares must be a LeastSquaresMethod object or None')
         if not np.isfinite(rv) or 1 + rv / C_KMS <= 0:
             raise ValueError('Invalid observed-frame radial velocity')
         wave = np.asarray(wavelengths, dtype=np.float64)
@@ -214,17 +220,21 @@ class ContinuumNormalizer:
 
         # Absorption weights are nonnegative; continuum coefficients are unbounded.
         lower = np.r_[np.zeros(K + L), np.full(H.shape[1], -np.inf)]
-        solve_matrix = weighted_A.toarray() if lsq_solver == 'exact' else weighted_A
-        solved = lsq_linear(
-            solve_matrix,
-            weight * np.log(observed[good]),
-            bounds=(lower, np.inf),
-            method='trf',
-            lsq_solver=lsq_solver,
+        target = weight * np.log(observed[good])
+        solve_outcome = least_squares.solve(
+            weighted_A,
+            target,
+            (lower, np.inf),
+            solver=lsq_solver,
             tol=tol,
             max_iter=max_iter,
-            verbose=0 if not verbose else 2
+            verbose=verbose,
         )
+        solved = solve_outcome.solver_result
+        fit_info = dict(solve_outcome.info)
+        full_residual = np.asarray(weighted_A @ solved.x - target).reshape(-1)
+        fit_info['weighted_residual_norm'] = float(np.linalg.norm(full_residual))
+        fit_info['weighted_cost'] = float(.5 * full_residual @ full_residual)
         alpha, beta, gamma = solved.x[:K], solved.x[K:K + L], solved.x[K + L:]
         stellar_flux = np.exp(-F @ alpha)
         telluric_transmission = np.exp(-G @ beta)
@@ -246,7 +256,8 @@ class ContinuumNormalizer:
             model_flux=pack(np.exp(A @ solved.x)),
             rectified_flux=pack(observed[good] / continuum),
             mask=good,
-            solver_result=solved
+            solver_result=solved,
+            least_squares_info=fit_info,
         )
 
     @classmethod

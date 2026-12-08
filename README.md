@@ -505,3 +505,6 @@ uv run --with pytest pytest tests/test_load_telluric.py
 
 Generated subset experiments are saved under `reports/bosz_subset_validation/` and ignored
 by Git. The `sandbox/processing_*.py` files are exploratory marimo notebooks.
+
+
+# Files to look at
